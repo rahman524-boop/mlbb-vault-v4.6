@@ -2,9 +2,7 @@ name: Build MLBB Vault APK v4.6
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +17,6 @@ jobs:
     name: Build Android APK v4.6
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,62 +25,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           ZIP_FILE=""
-
           while IFS= read -r -d '' CANDIDATE; do
-            ZIP_CONTENTS="$(unzip -Z1 "$CANDIDATE" 2>/dev/null || true)"
-
-            if printf '%s\n' "$ZIP_CONTENTS" | grep -Eq '(^|/)settings\.gradle$' \
-              && printf '%s\n' "$ZIP_CONTENTS" | grep -Eq '(^|/)app/build\.gradle$'; then
+            CONTENTS="$(unzip -Z1 "$CANDIDATE" 2>/dev/null || true)"
+            if printf '%s\n' "$CONTENTS" | grep -Eq '(^|/)settings\.gradle$' \
+              && printf '%s\n' "$CONTENTS" | grep -Eq '(^|/)app/build\.gradle$' \
+              && printf '%s\n' "$CONTENTS" | grep -Eq '(^|/)app/src/main/assets/home\.dat$'; then
               ZIP_FILE="$CANDIDATE"
               break
             fi
-          done < <(
-            find "$GITHUB_WORKSPACE" \
-              -maxdepth 2 \
-              -type f \
-              -iname '*.zip' \
-              -not -path '*/.git/*' \
-              -print0
-          )
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f -iname '*.zip' -not -path '*/.git/*' -print0)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::ZIP proyek Android tidak ditemukan atau isinya bukan proyek Android."
-            echo "Pastikan ZIP yang diunggah berisi settings.gradle dan app/build.gradle."
+            echo "::error::ZIP proyek MLBB Vault v4.6 yang benar tidak ditemukan."
             exit 1
           fi
-
-          echo "ZIP proyek ditemukan: $ZIP_FILE"
 
           EXTRACT_DIR="$RUNNER_TEMP/mlbb-vault-v4.6"
           mkdir -p "$EXTRACT_DIR"
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
-
           PROJECT_DIR=""
-          while IFS= read -r -d '' SETTINGS_FILE; do
-            CANDIDATE_DIR="$(dirname "$SETTINGS_FILE")"
-            if [ -f "$CANDIDATE_DIR/build.gradle" ] \
-              && [ -f "$CANDIDATE_DIR/app/build.gradle" ]; then
+          while IFS= read -r -d '' SETTINGS; do
+            CANDIDATE_DIR="$(dirname "$SETTINGS")"
+            if [ -f "$CANDIDATE_DIR/build.gradle" ] && [ -f "$CANDIDATE_DIR/app/build.gradle" ]; then
               PROJECT_DIR="$CANDIDATE_DIR"
               break
             fi
           done < <(find "$EXTRACT_DIR" -type f -name 'settings.gradle' -print0)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Folder utama proyek tidak ditemukan setelah ZIP diekstrak."
+            echo "::error::Struktur proyek Android tidak lengkap setelah ekstraksi."
             exit 1
           fi
-
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          test -f "$PROJECT_DIR/app/src/main/java/com/rahmanstudio/mlbbvault/MainActivity.java"
-          test -f "$PROJECT_DIR/app/src/main/assets/index.page"
+          test -f "$PROJECT_DIR/app/src/main/assets/home.dat"
           test -f "$PROJECT_DIR/app/src/main/assets/config.js"
-          test ! -f "$PROJECT_DIR/app/src/main/assets/index.html"
           test ! -f "$PROJECT_DIR/app/src/main/assets/admin.html"
-
+          if find "$PROJECT_DIR/app/src/main/assets" -type f -name '*.html' | grep -q .; then
+            echo "::error::Ditemukan file HTML terpisah yang seharusnya tidak dikemas."
+            exit 1
+          fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Proyek MLBB Vault v4.6 siap dibangun."
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -91,7 +73,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK (without deprecated tools package)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
@@ -102,30 +84,16 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          gradle \
-            --no-daemon \
-            --stacktrace \
-            -p "$PROJECT_DIR" \
-            clean assembleDebug
+        run: gradle --no-daemon --stacktrace -p "$PROJECT_DIR" clean assembleDebug
 
       - name: Verify APK
-        shell: bash
         run: |
           set -euo pipefail
-          APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
 
-          if [ ! -s "$APK_PATH" ]; then
-            echo "::error::Build selesai tetapi app-debug.apk tidak ditemukan atau kosong."
-            exit 1
-          fi
-
-          echo "APK berhasil dibuat:"
-          ls -lh "$APK_PATH"
-
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MLBB-Vault-v4.6-APK
