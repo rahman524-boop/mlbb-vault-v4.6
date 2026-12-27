@@ -1,15 +1,15 @@
-name: MLBB Vault v4.6 - Build APK from uploaded ZIP
+name: MLBB Vault v4.6 - Build APK from ZIP
 
 on:
   push:
     paths:
-      - '**.zip'
       - '**/*.zip'
+      - '*.zip'
       - '.github/workflows/main.yml'
   workflow_dispatch:
     inputs:
       project_zip:
-        description: 'Path ZIP proyek Android di repository, contoh: MLBB-Vault-Android-v4.6-source.zip'
+        description: 'Nama/path ZIP proyek Android di repository (opsional)'
         required: false
         type: string
 
@@ -23,199 +23,241 @@ concurrency:
 env:
   ANDROID_COMPILE_SDK: '36'
   ANDROID_BUILD_TOOLS: '36.0.0'
-  PYTHON_VERSION: '3.12'
+  GRADLE_VERSION: '8.13'
 
 jobs:
   build:
-    name: Extract ZIP, audit, build and verify APK
+    name: Extract ZIP, build and verify APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
 
     steps:
-      - name: Checkout repository (ZIP upload)
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-      - name: Find and safely extract Android project ZIP
+      - name: Locate and safely extract the Android project ZIP
         id: project
         shell: bash
         env:
           PROJECT_ZIP_INPUT: ${{ inputs.project_zip }}
         run: |
-          set -euo pipefail
-          python3 <<'PY'
+          set -Eeuo pipefail
+          python3 - <<'PY'
           import os, zipfile, shutil
           from pathlib import Path, PurePosixPath
 
-          repo = Path.cwd()
-          explicit = os.environ.get('PROJECT_ZIP_INPUT', '').strip()
+          repo = Path.cwd().resolve()
+          requested = os.environ.get("PROJECT_ZIP_INPUT", "").strip()
 
-          def is_project_zip(path: Path) -> bool:
+          def valid_project_zip(path):
               try:
-                  with zipfile.ZipFile(path) as z:
-                      names = set(z.namelist())
-                      return (
-                          any(n.endswith('settings.gradle') or n.endswith('settings.gradle.kts') for n in names)
-                          and any(n.endswith('app/build.gradle') or n.endswith('app/build.gradle.kts') for n in names)
-                          and any(n.endswith('tools/prepare_web_assets.py') for n in names)
-                      )
-              except (zipfile.BadZipFile, OSError):
+                  with zipfile.ZipFile(path) as archive:
+                      names = archive.namelist()
+                  has_settings = any(
+                      n.endswith(("settings.gradle", "settings.gradle.kts")) for n in names
+                  )
+                  has_app = any(
+                      n.endswith(("app/build.gradle", "app/build.gradle.kts")) for n in names
+                  )
+                  has_prepare = any(
+                      n.endswith("tools/prepare_web_assets.py") for n in names
+                  )
+                  return has_settings and has_app and has_prepare
+              except (OSError, zipfile.BadZipFile):
                   return False
 
-          if explicit:
-              candidate = (repo / explicit).resolve()
-              if not candidate.is_file() or repo not in candidate.parents:
-                  raise SystemExit(f'Path ZIP tidak valid atau di luar repository: {explicit}')
-              if candidate.suffix.lower() != '.zip' or not is_project_zip(candidate):
-                  raise SystemExit(f'File bukan ZIP proyek MLBB Vault yang valid: {explicit}')
+          if requested:
+              candidate = (repo / requested).resolve()
+              if repo not in candidate.parents or not candidate.is_file():
+                  raise SystemExit(f"ZIP tidak ditemukan di repository: {requested}")
+              if candidate.suffix.lower() != ".zip" or not valid_project_zip(candidate):
+                  raise SystemExit(f"ZIP bukan proyek Android MLBB Vault yang valid: {requested}")
           else:
               candidates = []
-              for p in repo.rglob('*.zip'):
-                  if any(part in {'.git', '.gradle', 'build', '_ci_project'} for part in p.parts):
+              for path in repo.rglob("*.zip"):
+                  if any(x in {".git", "_ci_project", "build", ".gradle"} for x in path.parts):
                       continue
-                  if is_project_zip(p):
-                      candidates.append(p)
+                  if valid_project_zip(path):
+                      candidates.append(path)
               if len(candidates) != 1:
-                  listing = '\n'.join(str(p.relative_to(repo)) for p in candidates) or '(tidak ada)'
+                  print("ZIP proyek Android yang valid ditemukan:")
+                  for path in candidates:
+                      print(" -", path.relative_to(repo))
                   raise SystemExit(
-                      'Harus ada tepat satu ZIP proyek Android yang valid. '
-                      f'Kandidat ditemukan: {len(candidates)}\n{listing}\n'
-                      'Jika ada beberapa ZIP, isi input project_zip pada workflow_dispatch.'
+                      f"Perlu tepat satu ZIP proyek Android valid; ditemukan {len(candidates)}. "
+                      "Jika lebih dari satu, jalankan workflow manual dan isi project_zip."
                   )
               candidate = candidates[0]
 
-          out = repo / '_ci_project'
-          if out.exists():
-              shutil.rmtree(out)
-          out.mkdir(parents=True)
+          output = repo / "_ci_project"
+          if output.exists():
+              shutil.rmtree(output)
+          output.mkdir()
 
-          with zipfile.ZipFile(candidate) as z:
-              for info in z.infolist():
-                  name = info.filename
-                  pp = PurePosixPath(name)
-                  if pp.is_absolute() or '..' in pp.parts:
-                      raise SystemExit(f'Path berbahaya di ZIP: {name}')
-                  mode = (info.external_attr >> 16) & 0o170000
+          with zipfile.ZipFile(candidate) as archive:
+              for item in archive.infolist():
+                  path = PurePosixPath(item.filename)
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Path tidak aman dalam ZIP: {item.filename}")
+                  mode = (item.external_attr >> 16) & 0o170000
                   if mode == 0o120000:
-                      raise SystemExit(f'Symlink tidak diizinkan di ZIP: {name}')
-              z.extractall(out)
+                      raise SystemExit(f"Symlink tidak diizinkan: {item.filename}")
+              archive.extractall(output)
 
           roots = []
-          for settings in out.rglob('settings.gradle'):
+          for settings in list(output.rglob("settings.gradle")) + list(output.rglob("settings.gradle.kts")):
               root = settings.parent
-              if (root / 'app' / 'build.gradle').is_file() and (root / 'tools' / 'prepare_web_assets.py').is_file():
+              app_files = (root / "app/build.gradle", root / "app/build.gradle.kts")
+              if any(p.is_file() for p in app_files) and (root / "tools/prepare_web_assets.py").is_file():
                   roots.append(root)
-          for settings in out.rglob('settings.gradle.kts'):
-              root = settings.parent
-              if (root / 'app' / 'build.gradle.kts').is_file() and (root / 'tools' / 'prepare_web_assets.py').is_file():
-                  roots.append(root)
+
+          roots = list(dict.fromkeys(roots))
           if len(roots) != 1:
-              raise SystemExit(f'Harus ditemukan tepat satu root proyek Android, ditemukan {len(roots)}.')
+              raise SystemExit(
+                  f"Root proyek Android harus tepat satu; ditemukan {len(roots)}. "
+                  "Pastikan ZIP berisi settings.gradle, app/build.gradle, dan tools/prepare_web_assets.py."
+              )
 
           root = roots[0]
-          print(f'Project ZIP: {candidate.relative_to(repo)}')
-          print(f'Project root: {root.relative_to(repo)}')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write(f'root={root.relative_to(repo)}\n')
+          relative = root.relative_to(repo).as_posix()
+          print(f"ZIP terpilih: {candidate.relative_to(repo)}")
+          print(f"Root proyek: {relative}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output_file:
+              output_file.write(f"root={relative}\n")
           PY
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.13 (compatible with AGP 8.13.2)
+      - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
           cache-provider: basic
 
-      - name: Set up Android SDK v4 (without deprecated tools package)
+      - name: Set up Android SDK (v4)
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
-      - name: Install required Android SDK packages
+      - name: Install Android SDK packages
         shell: bash
         run: |
-          set -euo pipefail
-          # android-actions/setup-android@v4 already accepts SDK licenses.
+          set -Eeuo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager \
             "platform-tools" \
             "platforms;android-${ANDROID_COMPILE_SDK}" \
             "build-tools;${ANDROID_BUILD_TOOLS}"
+          echo "ANDROID_HOME=${ANDROID_HOME}"
           sdkmanager --list_installed
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: ${{ steps.project.outputs.root }}/requirements-build.txt
 
-      - name: Install Python dependencies
+      - name: Install build dependencies
         working-directory: ${{ steps.project.outputs.root }}
-        run: python -m pip install --disable-pip-version-check -r requirements-build.txt
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check -r requirements-build.txt
 
-      - name: Validate embedded website ZIP and prepare encrypted assets
+      - name: Prepare encrypted website assets
         working-directory: ${{ steps.project.outputs.root }}
-        run: python tools/prepare_web_assets.py
+        run: |
+          set -Eeuo pipefail
+          python tools/prepare_web_assets.py
 
-      - name: Verify SQL source and APK asset restrictions
+      - name: Check source SQL and APK asset policy
         working-directory: ${{ steps.project.outputs.root }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           test -d database/source-sql
-          sql_count="$(find database/source-sql -maxdepth 1 -type f -name '*.sql' | wc -l)"
-          test "$sql_count" -gt 0
-          if find app/src/main/assets -type f \( -iname '*.html' -o -iname '*.htm' -o -iname '*.sql' -o -name 'config.js' \) | grep -q .; then
-            echo 'ERROR: plaintext HTML/config/SQL ditemukan di assets.'
+          SQL_COUNT="$(find database/source-sql -maxdepth 1 -type f -name '*.sql' | wc -l)"
+          test "${SQL_COUNT}" -gt 0
+          test -s app/src/main/assets/site/index.html.enc
+          test -s app/src/main/assets/site/config.js.enc
+          if find app/src/main/assets -type f \( \
+              -iname '*.html' -o -iname '*.htm' -o -iname '*.sql' -o -name 'config.js' \
+            \) | grep -q .; then
+            echo "::error::Plaintext HTML/config.js/SQL terdeteksi di assets APK."
             exit 1
           fi
-          echo "SQL sources retained outside APK assets: ${sql_count}"
+          echo "SQL dipertahankan: ${SQL_COUNT} file; tidak ada SQL yang dieksekusi."
 
-      - name: Build debug APK
-        working-directory: ${{ steps.project.outputs.root }}
-        run: gradle --no-daemon --stacktrace :app:clean :app:assembleDebug
+      - name: Show build toolchain
+        run: |
+          java -version
+          gradle --version
+          sdkmanager --version
 
-      - name: Verify APK package, version and encrypted resources
+      - name: Build debug APK (capture complete Gradle log)
+        id: gradle_build
         working-directory: ${{ steps.project.outputs.root }}
         shell: bash
         run: |
-          set -euo pipefail
-          APK='app/build/outputs/apk/debug/app-debug.apk'
-          test -s "$APK"
-          AAPT="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt"
-          test -x "$AAPT"
-          BADGING="$("$AAPT" dump badging "$APK")"
-          echo "$BADGING"
-          echo "$BADGING" | grep -F "package: name='com.rahmanstudio.mlbbvault' versionCode='46' versionName='4.6'"
-          python3 - "$APK" <<'PY'
+          set -Eeuo pipefail
+          mkdir -p reports
+          set +e
+          gradle --no-daemon --stacktrace --info \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            :app:clean :app:assembleDebug 2>&1 | tee reports/gradle-build.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+          echo "exit_code=${BUILD_STATUS}" >> "$GITHUB_OUTPUT"
+          if [ "${BUILD_STATUS}" -ne 0 ]; then
+            echo "::error::Gradle build gagal. Ringkasan error:"
+            grep -n -A8 -B5 -E \
+              "What went wrong|Caused by:|Execution failed for task|Could not resolve|Could not find|error:" \
+              reports/gradle-build.log | tail -n 160 || true
+            exit "${BUILD_STATUS}"
+          fi
+
+      - name: Verify APK package, version and encrypted resources
+        if: success()
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "${APK}"
+          AAPT="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/aapt"
+          test -x "${AAPT}"
+          BADGING="$("${AAPT}" dump badging "${APK}")"
+          echo "${BADGING}"
+          echo "${BADGING}" | grep -F \
+            "package: name='com.rahmanstudio.mlbbvault' versionCode='46' versionName='4.6'"
+          python3 - "${APK}" <<'PY'
           import sys, zipfile
           apk = sys.argv[1]
           with zipfile.ZipFile(apk) as z:
-              bad = z.testzip()
-              assert bad is None, f'APK corrupt at: {bad}'
+              assert z.testzip() is None, "APK ZIP corrupt"
               names = z.namelist()
               required = [
-                  'assets/site/index.html.enc',
-                  'assets/site/config.js.enc',
-                  'assets/site/share-overlay.js',
-                  'assets/site/share-overlay.css',
+                  "assets/site/index.html.enc",
+                  "assets/site/config.js.enc",
+                  "assets/site/share-overlay.js",
+                  "assets/site/share-overlay.css",
               ]
-              missing = [p for p in required if p not in names]
-              assert not missing, f'APK missing required assets: {missing}'
+              missing = [name for name in required if name not in names]
+              assert not missing, f"Resource APK hilang: {missing}"
               forbidden = [
-                  n for n in names
-                  if n.startswith('assets/') and
-                  (n.lower().endswith(('.html', '.htm', '.sql')) or n == 'assets/site/config.js')
+                  name for name in names
+                  if name.startswith("assets/") and (
+                      name.lower().endswith((".html", ".htm", ".sql"))
+                      or name == "assets/site/config.js"
+                  )
               ]
-              assert not forbidden, f'Plaintext/forbidden assets: {forbidden}'
-          print('PASS: APK ZIP integrity, package resources, encrypted HTML/config.')
+              assert not forbidden, f"File plaintext terlarang: {forbidden}"
+          print("LULUS: integritas APK, identitas aplikasi, dan resource terenkripsi.")
           PY
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MLBB-Vault-v4.6-debug-APK
@@ -223,14 +265,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload build and audit reports
+      - name: Upload Gradle log and audit reports (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MLBB-Vault-v4.6-build-reports
+          name: MLBB-Vault-v4.6-diagnostics
           path: |
             ${{ steps.project.outputs.root }}/reports/**
             ${{ steps.project.outputs.root }}/database/source-sql/**
-            ${{ steps.project.outputs.root }}/app/build/outputs/apk/debug/output-metadata.json
           if-no-files-found: warn
           retention-days: 30
