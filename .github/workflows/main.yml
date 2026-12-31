@@ -1,4 +1,4 @@
-name: MLBB Vault v4.6 - Build APK from ZIP
+name: MLBB Vault v5.8 - Build APK from ZIP
 
 on:
   push:
@@ -234,7 +234,7 @@ jobs:
           BADGING="$("${AAPT}" dump badging "${APK}")"
           echo "${BADGING}"
           echo "${BADGING}" | grep -F \
-            "package: name='com.rahmanstudio.mlbbvault' versionCode='46' versionName='4.6'"
+            "package: name='com.rahmanstudio.mlbbvault' versionCode='58' versionName='5.8'"
           python3 - "${APK}" <<'PY'
           import sys, zipfile
           apk = sys.argv[1]
@@ -264,7 +264,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MLBB-Vault-v4.6-release-unsigned-APK
+          name: MLBB-Vault-v5.8-release-unsigned-APK
           path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
@@ -273,7 +273,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MLBB-Vault-v4.6-diagnostics
+          name: MLBB-Vault-v5.8-diagnostics
           path: |
             ${{ steps.project.outputs.root }}/reports/**
             ${{ steps.project.outputs.root }}/database/source-sql/**
