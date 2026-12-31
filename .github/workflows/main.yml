@@ -194,7 +194,7 @@ jobs:
           gradle --version
           sdkmanager --version
 
-      - name: Build debug APK (capture complete Gradle log)
+      - name: Build release APK (R8 enabled; unsigned without a release keystore)
         id: gradle_build
         working-directory: ${{ steps.project.outputs.root }}
         shell: bash
@@ -205,7 +205,7 @@ jobs:
           gradle --no-daemon --stacktrace --info \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
-            :app:clean :app:assembleDebug 2>&1 | tee reports/gradle-build.log
+            :app:clean :app:assembleRelease 2>&1 | tee reports/gradle-build.log
           BUILD_STATUS=${PIPESTATUS[0]}
           set -e
           echo "exit_code=${BUILD_STATUS}" >> "$GITHUB_OUTPUT"
@@ -223,7 +223,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           test -s "${APK}"
           AAPT="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/aapt"
           test -x "${AAPT}"
@@ -260,8 +260,8 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MLBB-Vault-v4.6-debug-APK
-          path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/debug/app-debug.apk
+          name: MLBB-Vault-v4.6-release-unsigned-APK
+          path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
 
