@@ -312,21 +312,41 @@ jobs:
 
       - name: Sign Release APK
         if: success()
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app
-        with:
-          releaseDirectory: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.ANDROID_SIGNING_KEY }}
-          alias: ${{ secrets.ANDROID_KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        env:
+          SIGNING_KEY_B64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}"
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+          SIGNED_APK="app/build/outputs/apk/release/MLBB-Vault-v5.8-release-signed.apk"
+
+          echo "${SIGNING_KEY_B64}" | base64 --decode > release.jks
+
+          "${BUILD_TOOLS}/zipalign" -v -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+
+          "${BUILD_TOOLS}/apksigner" sign \
+            --ks release.jks \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass "pass:${KEYSTORE_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --out "${SIGNED_APK}" \
+            "${ALIGNED_APK}"
+
+          "${BUILD_TOOLS}/apksigner" verify --verbose "${SIGNED_APK}"
+          rm -f release.jks
 
       - name: Upload signed APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MLBB-Vault-v5.8-release-signed-APK
-          path: ${{ steps.sign_app.outputs.signedReleaseFile }}
+          path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release/MLBB-Vault-v5.8-release-signed.apk
           if-no-files-found: error
           retention-days: 30
 
