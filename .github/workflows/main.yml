@@ -1,3 +1,4 @@
+
 name: MLBB Vault v5.8 - Build APK from ZIP
 
 on:
@@ -132,6 +133,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -174,29 +180,197 @@ jobs:
           set -Eeuo pipefail
           python tools/prepare_web_assets.py
 
+      # ==========================================================
+      # OBFUSCATE AND ENCRYPT SHARE OVERLAY
+      # ==========================================================
+
+      - name: Obfuscate and encrypt share overlay assets
+        working-directory: ${{ steps.project.outputs.root }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          ASSETS="app/src/main/assets/site"
+          OBFUSCATED="${RUNNER_TEMP}/share-overlay.js.obfuscated"
+
+          test -s "${ASSETS}/share-overlay.js"
+          test -s "${ASSETS}/share-overlay.css"
+
+          echo "Obfuscating share-overlay.js..."
+
+          npx --yes javascript-obfuscator@4.1.1 \
+            "${ASSETS}/share-overlay.js" \
+            --output "${OBFUSCATED}" \
+            --compact true \
+            --simplify true \
+            --string-array true \
+            --string-array-encoding base64 \
+            --string-array-threshold 0.75
+
+          test -s "${OBFUSCATED}"
+
+          echo "Encrypting share overlay assets..."
+
+          python3 - "${ASSETS}" "${OBFUSCATED}" <<'PY'
+          import sys
+          import re
+          import os
+          import zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          assets = Path(sys.argv[1])
+          obfuscated_js = Path(sys.argv[2])
+
+          java_file = Path(
+              "app/src/main/java/com/rahmanstudio/mlbbvault/VaultCrypto.java"
+          )
+
+          java_source = java_file.read_text(encoding="utf-8")
+
+          match = re.search(
+              r'KEY_HEX\s*=\s*"([0-9a-fA-F]{64})"',
+              java_source
+          )
+
+          if not match:
+              raise SystemExit("AES-256 key tidak ditemukan di VaultCrypto.java.")
+
+          key = bytes.fromhex(match.group(1))
+
+          if len(key) != 32:
+              raise SystemExit("Kunci enkripsi harus berukuran 32 byte.")
+
+          magic = b"MLBV1"
+          nonce_size = 12
+
+          files = {
+              "share-overlay.css": assets / "share-overlay.css",
+              "share-overlay.js": obfuscated_js,
+          }
+
+          for logical_name, source in files.items():
+
+              if not source.is_file():
+                  raise SystemExit(
+                      f"File sumber tidak ditemukan: {source}"
+                  )
+
+              plaintext = source.read_bytes()
+
+              nonce = os.urandom(nonce_size)
+              compressed = zlib.compress(plaintext, level=9)
+
+              ciphertext = AESGCM(key).encrypt(
+                  nonce,
+                  compressed,
+                  logical_name.encode("utf-8")
+              )
+
+              output = assets / (logical_name + ".enc")
+
+              output.write_bytes(
+                  magic + nonce + ciphertext
+              )
+
+              # Verify that encrypted data can be decrypted correctly.
+              encrypted = output.read_bytes()
+
+              assert encrypted.startswith(magic)
+
+              decrypted_compressed = AESGCM(key).decrypt(
+                  encrypted[len(magic):len(magic) + nonce_size],
+                  encrypted[len(magic) + nonce_size:],
+                  logical_name.encode("utf-8")
+              )
+
+              assert zlib.decompress(decrypted_compressed) == plaintext
+
+              print(f"OK: {logical_name} -> {output.name}")
+
+          # Remove plaintext overlay files from APK assets.
+          for name in (
+              "share-overlay.js",
+              "share-overlay.css"
+          ):
+              plain_file = assets / name
+              if plain_file.exists():
+                  plain_file.unlink()
+
+          # Remove temporary obfuscated JavaScript.
+          if obfuscated_js.exists():
+              obfuscated_js.unlink()
+
+          # Final checks.
+          for name in (
+              "share-overlay.js",
+              "share-overlay.css"
+          ):
+              if (assets / name).exists():
+                  raise SystemExit(
+                      f"Plaintext overlay masih ditemukan: {name}"
+                  )
+
+          for name in (
+              "share-overlay.js.enc",
+              "share-overlay.css.enc"
+          ):
+              if not (assets / name).is_file():
+                  raise SystemExit(
+                      f"Encrypted overlay tidak ditemukan: {name}"
+                  )
+
+          print("LULUS: kedua overlay berhasil dienkripsi dan diverifikasi.")
+          PY
+
+      # ==========================================================
+      # CHECK ENCRYPTED RESOURCES AND SQL POLICY
+      # ==========================================================
+
       - name: Check source SQL and APK asset policy
         working-directory: ${{ steps.project.outputs.root }}
         shell: bash
         run: |
           set -Eeuo pipefail
+
           test -d database/source-sql
+
           SQL_COUNT="$(find database/source-sql -maxdepth 1 -type f -name '*.sql' | wc -l)"
           test "${SQL_COUNT}" -gt 0
+
           test -s app/src/main/assets/site/index.html.enc
           test -s app/src/main/assets/site/config.js.enc
+          test -s app/src/main/assets/site/share-overlay.js.enc
+          test -s app/src/main/assets/site/share-overlay.css.enc
+
           if find app/src/main/assets -type f \( \
-              -iname '*.html' -o -iname '*.htm' -o -iname '*.sql' -o -name 'config.js' \
+              -iname '*.html' -o \
+              -iname '*.htm' -o \
+              -iname '*.sql' -o \
+              -name 'config.js' -o \
+              -name 'share-overlay.js' -o \
+              -name 'share-overlay.css' \
             \) | grep -q .; then
-            echo "::error::Plaintext HTML/config.js/SQL terdeteksi di assets APK."
+
+            echo "::error::Plaintext HTML/config/overlay/SQL terdeteksi di assets APK."
             exit 1
           fi
-          echo "SQL dipertahankan: ${SQL_COUNT} file; tidak ada SQL yang dieksekusi."
+
+          echo "SQL dipertahankan: ${SQL_COUNT} file."
+          echo "Semua resource utama dan overlay terenkripsi."
+          echo "Tidak ada plaintext HTML/config/overlay/SQL di assets APK."
 
       - name: Show build toolchain
         run: |
           java -version
+          node --version
+          npm --version
           gradle --version
           sdkmanager --version
+
+      # ==========================================================
+      # BUILD RELEASE APK
+      # ==========================================================
 
       - name: Build release APK (R8 enabled; unsigned without a release keystore)
         id: gradle_build
@@ -205,21 +379,31 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p reports
+
           set +e
           gradle --no-daemon --stacktrace --info \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
             :app:clean :app:assembleRelease 2>&1 | tee reports/gradle-build.log
+
           BUILD_STATUS=${PIPESTATUS[0]}
           set -e
+
           echo "exit_code=${BUILD_STATUS}" >> "$GITHUB_OUTPUT"
+
           if [ "${BUILD_STATUS}" -ne 0 ]; then
             echo "::error::Gradle build gagal. Ringkasan error:"
+
             grep -n -A8 -B5 -E \
               "What went wrong|Caused by:|Execution failed for task|Could not resolve|Could not find|error:" \
               reports/gradle-build.log | tail -n 160 || true
+
             exit "${BUILD_STATUS}"
           fi
+
+      # ==========================================================
+      # VERIFY APK
+      # ==========================================================
 
       - name: Verify APK package, version and encrypted resources
         if: success()
@@ -227,38 +411,74 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+
           APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+
           test -s "${APK}"
+
           AAPT="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/aapt"
           test -x "${AAPT}"
+
           BADGING="$("${AAPT}" dump badging "${APK}")"
+
           echo "${BADGING}"
+
           echo "${BADGING}" | grep -F \
             "package: name='com.rahmanstudio.mlbbvault' versionCode='58' versionName='5.8'"
+
           python3 - "${APK}" <<'PY'
-          import sys, zipfile
+          import sys
+          import zipfile
+
           apk = sys.argv[1]
+
           with zipfile.ZipFile(apk) as z:
+
               assert z.testzip() is None, "APK ZIP corrupt"
+
               names = z.namelist()
+
               required = [
                   "assets/site/index.html.enc",
                   "assets/site/config.js.enc",
-                  "assets/site/share-overlay.js",
-                  "assets/site/share-overlay.css",
+                  "assets/site/share-overlay.js.enc",
+                  "assets/site/share-overlay.css.enc",
               ]
-              missing = [name for name in required if name not in names]
-              assert not missing, f"Resource APK hilang: {missing}"
+
+              missing = [
+                  name for name in required
+                  if name not in names
+              ]
+
+              assert not missing, (
+                  f"Resource APK hilang: {missing}"
+              )
+
               forbidden = [
                   name for name in names
                   if name.startswith("assets/") and (
                       name.lower().endswith((".html", ".htm", ".sql"))
-                      or name == "assets/site/config.js"
+                      or name in (
+                          "assets/site/config.js",
+                          "assets/site/share-overlay.js",
+                          "assets/site/share-overlay.css",
+                      )
                   )
               ]
-              assert not forbidden, f"File plaintext terlarang: {forbidden}"
-          print("LULUS: integritas APK, identitas aplikasi, dan resource terenkripsi.")
+
+              assert not forbidden, (
+                  f"File plaintext terlarang: {forbidden}"
+              )
+
+          print(
+              "LULUS: integritas APK, identitas aplikasi, "
+              "dan seluruh resource terenkripsi."
+          )
           PY
+
+      # ==========================================================
+      # UPLOAD APK ARTIFACT
+      # ==========================================================
 
       - name: Upload APK artifact
         if: success()
