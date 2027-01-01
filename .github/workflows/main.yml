@@ -310,12 +310,23 @@ jobs:
           print("LULUS: integritas APK, identitas aplikasi, dan resource terenkripsi.")
           PY
 
-      - name: Upload APK artifact
+      - name: Sign Release APK
+        if: success()
+        uses: r0adkll/sign-android-release@v1
+        id: sign_app
+        with:
+          releaseDirectory: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Upload signed APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MLBB-Vault-v5.8-release-unsigned-APK
-          path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/release/app-release-unsigned.apk
+          name: MLBB-Vault-v5.8-release-signed-APK
+          path: ${{ steps.sign_app.outputs.signedReleaseFile }}
           if-no-files-found: error
           retention-days: 30
 
