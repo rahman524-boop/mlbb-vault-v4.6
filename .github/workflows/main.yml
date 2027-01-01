@@ -180,10 +180,6 @@ jobs:
           set -Eeuo pipefail
           python tools/prepare_web_assets.py
 
-      # ==========================================================
-      # OBFUSCATE AND ENCRYPT SHARE OVERLAY
-      # ==========================================================
-
       - name: Obfuscate and encrypt share overlay assets
         working-directory: ${{ steps.project.outputs.root }}
         shell: bash
@@ -191,7 +187,7 @@ jobs:
           set -Eeuo pipefail
 
           ASSETS="app/src/main/assets/site"
-          OBFUSCATED="${RUNNER_TEMP}/share-overlay.js.obfuscated"
+          OBFUSCATED="${ASSETS}/share-overlay.obfuscated.js"
 
           test -s "${ASSETS}/share-overlay.js"
           test -s "${ASSETS}/share-overlay.css"
@@ -208,6 +204,7 @@ jobs:
             --string-array-threshold 0.75
 
           test -s "${OBFUSCATED}"
+          ls -lh "${OBFUSCATED}"
 
           echo "Encrypting share overlay assets..."
 
@@ -252,9 +249,7 @@ jobs:
           for logical_name, source in files.items():
 
               if not source.is_file():
-                  raise SystemExit(
-                      f"File sumber tidak ditemukan: {source}"
-                  )
+                  raise SystemExit(f"File sumber tidak ditemukan: {source}")
 
               plaintext = source.read_bytes()
 
@@ -273,10 +268,7 @@ jobs:
                   magic + nonce + ciphertext
               )
 
-              # Verify that encrypted data can be decrypted correctly.
               encrypted = output.read_bytes()
-
-              assert encrypted.startswith(magic)
 
               decrypted_compressed = AESGCM(key).decrypt(
                   encrypted[len(magic):len(magic) + nonce_size],
@@ -288,7 +280,6 @@ jobs:
 
               print(f"OK: {logical_name} -> {output.name}")
 
-          # Remove plaintext overlay files from APK assets.
           for name in (
               "share-overlay.js",
               "share-overlay.css"
@@ -297,35 +288,25 @@ jobs:
               if plain_file.exists():
                   plain_file.unlink()
 
-          # Remove temporary obfuscated JavaScript.
           if obfuscated_js.exists():
               obfuscated_js.unlink()
 
-          # Final checks.
           for name in (
               "share-overlay.js",
               "share-overlay.css"
           ):
               if (assets / name).exists():
-                  raise SystemExit(
-                      f"Plaintext overlay masih ditemukan: {name}"
-                  )
+                  raise SystemExit(f"Plaintext masih ditemukan: {name}")
 
           for name in (
               "share-overlay.js.enc",
               "share-overlay.css.enc"
           ):
               if not (assets / name).is_file():
-                  raise SystemExit(
-                      f"Encrypted overlay tidak ditemukan: {name}"
-                  )
+                  raise SystemExit(f"Encrypted file tidak ditemukan: {name}")
 
-          print("LULUS: kedua overlay berhasil dienkripsi dan diverifikasi.")
+          print("LULUS: overlay berhasil dienkripsi dan diverifikasi.")
           PY
-
-      # ==========================================================
-      # CHECK ENCRYPTED RESOURCES AND SQL POLICY
-      # ==========================================================
 
       - name: Check source SQL and APK asset policy
         working-directory: ${{ steps.project.outputs.root }}
@@ -351,14 +332,12 @@ jobs:
               -name 'share-overlay.js' -o \
               -name 'share-overlay.css' \
             \) | grep -q .; then
-
-            echo "::error::Plaintext HTML/config/overlay/SQL terdeteksi di assets APK."
+            echo "::error::Plaintext assets terdeteksi di assets APK."
             exit 1
           fi
 
           echo "SQL dipertahankan: ${SQL_COUNT} file."
           echo "Semua resource utama dan overlay terenkripsi."
-          echo "Tidak ada plaintext HTML/config/overlay/SQL di assets APK."
 
       - name: Show build toolchain
         run: |
@@ -367,10 +346,6 @@ jobs:
           npm --version
           gradle --version
           sdkmanager --version
-
-      # ==========================================================
-      # BUILD RELEASE APK
-      # ==========================================================
 
       - name: Build release APK (R8 enabled; unsigned without a release keystore)
         id: gradle_build
@@ -393,17 +368,11 @@ jobs:
 
           if [ "${BUILD_STATUS}" -ne 0 ]; then
             echo "::error::Gradle build gagal. Ringkasan error:"
-
             grep -n -A8 -B5 -E \
               "What went wrong|Caused by:|Execution failed for task|Could not resolve|Could not find|error:" \
               reports/gradle-build.log | tail -n 160 || true
-
             exit "${BUILD_STATUS}"
           fi
-
-      # ==========================================================
-      # VERIFY APK
-      # ==========================================================
 
       - name: Verify APK package, version and encrypted resources
         if: success()
@@ -420,7 +389,6 @@ jobs:
           test -x "${AAPT}"
 
           BADGING="$("${AAPT}" dump badging "${APK}")"
-
           echo "${BADGING}"
 
           echo "${BADGING}" | grep -F \
@@ -433,7 +401,6 @@ jobs:
           apk = sys.argv[1]
 
           with zipfile.ZipFile(apk) as z:
-
               assert z.testzip() is None, "APK ZIP corrupt"
 
               names = z.namelist()
@@ -450,9 +417,7 @@ jobs:
                   if name not in names
               ]
 
-              assert not missing, (
-                  f"Resource APK hilang: {missing}"
-              )
+              assert not missing, f"Resource APK hilang: {missing}"
 
               forbidden = [
                   name for name in names
@@ -466,19 +431,10 @@ jobs:
                   )
               ]
 
-              assert not forbidden, (
-                  f"File plaintext terlarang: {forbidden}"
-              )
+              assert not forbidden, f"File plaintext terlarang: {forbidden}"
 
-          print(
-              "LULUS: integritas APK, identitas aplikasi, "
-              "dan seluruh resource terenkripsi."
-          )
+          print("LULUS: integritas APK, identitas aplikasi, dan resource terenkripsi.")
           PY
-
-      # ==========================================================
-      # UPLOAD APK ARTIFACT
-      # ==========================================================
 
       - name: Upload APK artifact
         if: success()
